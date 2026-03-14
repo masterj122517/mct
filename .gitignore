@@ -1,0 +1,35 @@
+# Binaries (root level only, not cmd/ directories)
+/mct
+/mct-derp
+/mct-coord
+/mct-linux
+/mct-derp-linux
+/mct-coord-linux
+/mct-darwin
+/mct-derp-darwin
+/mct-coord-darwin
+*.exe
+
+# Build output
+/dist/
+/release/
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Go
+vendor/
+
+# MCT runtime files (user data, never commit)
+keys.json
+config.toml
+*.key
