@@ -27,6 +27,7 @@ import (
 type Conn struct {
 	mu      sync.Mutex
 	closed  bool
+	opened  bool
 	port    uint16
 	pconn4  net.PacketConn // IPv4 UDP socket
 	pconn6  net.PacketConn // IPv6 UDP socket (may be nil)
@@ -127,20 +128,32 @@ func (c *Conn) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		return nil, 0, errors.New("magicsock: closed")
 	}
 
+	// Already open — just return the existing receive functions.
+	// wireguard-go calls Open() again when IpcSet updates listen_port,
+	// but we've already bound the socket, so just hand back what we have.
+	if c.opened {
+		var fns []conn.ReceiveFunc
+		fns = append(fns, c.makeReceiveFunc(c.pconn4))
+		if c.pconn6 != nil {
+			fns = append(fns, c.makeReceiveFunc(c.pconn6))
+		}
+		if c.derpState != nil {
+			fns = append(fns, c.makeDERPReceiveFunc())
+		}
+		return fns, c.port, nil
+	}
+
 	// Close existing sockets if re-opening.
 	c.closeSocketsLocked()
-
 	if port == 0 {
 		port = c.port
 	}
-
 	// Open IPv4 UDP socket.
 	pc4, actualPort, err := listenUDP("udp4", port)
 	if err != nil {
 		return nil, 0, fmt.Errorf("magicsock: listen udp4: %w", err)
 	}
 	c.pconn4 = pc4
-
 	// Try IPv6 (best effort — may fail on some systems).
 	pc6, _, err := listenUDP("udp6", actualPort)
 	if err != nil {
@@ -148,8 +161,8 @@ func (c *Conn) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	} else {
 		c.pconn6 = pc6
 	}
-
 	c.port = actualPort
+	c.opened = true
 
 	// Build receive functions — wireguard-go will run each in its own goroutine.
 	var fns []conn.ReceiveFunc
@@ -157,12 +170,10 @@ func (c *Conn) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if c.pconn6 != nil {
 		fns = append(fns, c.makeReceiveFunc(c.pconn6))
 	}
-
 	// Add DERP receive function if DERP is configured.
 	if c.derpState != nil {
 		fns = append(fns, c.makeDERPReceiveFunc())
 	}
-
 	discoStatus := "disabled"
 	if c.discoState != nil {
 		discoStatus = "enabled"
@@ -179,6 +190,7 @@ func (c *Conn) Close() error {
 		return nil
 	}
 	c.closed = true
+	c.opened = false
 	c.closeSocketsLocked()
 	if c.derpState != nil {
 		c.derpState.Close()
