@@ -94,6 +94,7 @@ func New(cfg Config) (*Engine, error) {
 		LocalIP: cfg.LocalIP,
 	})
 	if err != nil {
+		td.Close()
 		return nil, fmt.Errorf("engine: create tun: %w", err)
 	}
 	logf("engine: TUN device %s created, IP %s", td.Name, cfg.LocalIP)
@@ -109,6 +110,13 @@ func New(cfg Config) (*Engine, error) {
 		HomeRegion:   cfg.HomeRegion,
 		Logf:         logf,
 	})
+
+	// Open UDP listening before wireguard-go tries to bind.
+	if _, _, err := mc.Open(cfg.ListenPort); err != nil {
+		mc.Close()
+		td.Close()
+		return nil, fmt.Errorf("engine: magicsock open: %w", err)
+	}
 
 	// 3. Register peers in the peer map so magicsock knows
 	//    to route via DERP and/or use Disco.
@@ -134,15 +142,17 @@ func New(cfg Config) (*Engine, error) {
 	uapi := buildUAPIConfig(cfg)
 	logf("engine: configuring wireguard peers...")
 	if err := wgDev.IpcSet(uapi); err != nil {
-		td.Close()
+		wgDev.Close()
 		mc.Close()
+		td.Close()
 		return nil, fmt.Errorf("engine: ipc set: %w", err)
 	}
 
 	// 6. Bring the device up.
 	if err := wgDev.Up(); err != nil {
-		td.Close()
+		wgDev.Close()
 		mc.Close()
+		td.Close()
 		return nil, fmt.Errorf("engine: device up: %w", err)
 	}
 
@@ -239,10 +249,9 @@ func buildUAPIConfig(cfg Config) string {
 	// Set private key.
 	fmt.Fprintf(&b, "private_key=%s\n", cfg.Keys.NodePrivate.Hex())
 
-	// Set listen port if specified.
-	if cfg.ListenPort > 0 {
-		fmt.Fprintf(&b, "listen_port=%d\n", cfg.ListenPort)
-	}
+	// Always write listen_port (even 0) so wireguard-go triggers a bind.
+	// Without this, IpcSet never calls Bind.Open() and the port stays unbound.
+	fmt.Fprintf(&b, "listen_port=%d\n", cfg.ListenPort)
 
 	// Configure peers.
 	for _, p := range cfg.Peers {
